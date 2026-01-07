@@ -1,0 +1,195 @@
+/*************************************************
+ * ESP32 + SIM800
+ * HTTP GET / POST with Auto Network & GPRS Reconnect
+ *************************************************/
+
+#define TINY_GSM_MODEM_SIM800
+// #define TINY_GSM_DEBUG Serial
+
+#include <TinyGsmClient.h>
+#include <ArduinoHttpClient.h>
+#include <ArduinoJson.h>
+
+// ================= DBG MACRO =================
+#define DBG(...) Serial.println(__VA_ARGS__)
+
+// ================= PIN CONFIG =================
+#define MODEM_RX     32
+#define MODEM_TX     33
+#define MODEM_PWRKEY 4
+
+// ================= APN CONFIG =================
+// Change as per SIM
+const char apn[]  = "airteliot.com";     // or airtelgprs.com
+const char user[] = "";
+const char pass[] = "";
+
+// ================= SERIAL & MODEM =================
+HardwareSerial SerialAT(2);
+TinyGsm modem(SerialAT);
+TinyGsmClient gsmClient(modem);
+
+// ================= HTTP CLIENTS =================
+HttpClient httpGET (gsmClient, "api.enggenv.com", 80);
+HttpClient httpPOST(gsmClient, "customer.enggenv.com", 80);
+
+// ================= FUNCTION PROTOTYPES =================
+bool ensureNetworkAndGPRS();
+void httpGET_API();
+void httpPOST_API();
+
+// ================= POWER ON SIM800 =================
+void powerOnSIM800() {
+  pinMode(MODEM_PWRKEY, OUTPUT);
+  digitalWrite(MODEM_PWRKEY, LOW);   // press
+  delay(1500);
+  digitalWrite(MODEM_PWRKEY, HIGH);  // release
+  delay(3000);
+}
+
+// ================= SETUP =================
+void setup() {
+  Serial.begin(115200);
+  delay(1000);
+
+  DBG("Starting SIM800...");
+
+  powerOnSIM800();
+
+  SerialAT.begin(9600, SERIAL_8N1, MODEM_RX, MODEM_TX);
+  delay(3000);
+
+  DBG("Restarting modem...");
+  modem.restart();
+
+  DBG("Initial network attach...");
+  if (!modem.waitForNetwork(600000L, true)) {
+    DBG("Initial network failed");
+    return;
+  }
+
+  if (!modem.gprsConnect(apn, user, pass)) {
+    DBG(" Initial GPRS failed");
+    return;
+  }
+
+  DBG(" Ready");
+  DBG("Type GET or POST in Serial Monitor");
+}
+
+// ================= LOOP =================
+void loop() {
+  if (Serial.available()) {
+    String cmd = Serial.readStringUntil('\n');
+    cmd.trim();
+
+    if (cmd.equalsIgnoreCase("GET")) {
+      httpGET_API();
+    }
+    else if (cmd.equalsIgnoreCase("POST")) {
+      httpPOST_API();
+    }
+    else {
+      DBG("❌ Invalid command. Use GET or POST");
+    }
+  }
+}
+
+// =====================================================
+// ========== NETWORK + GPRS AUTO RECONNECT =============
+// =====================================================
+bool ensureNetworkAndGPRS() {
+
+  // ---------- NETWORK CHECK ----------
+  if (!modem.isNetworkConnected()) {
+    DBG(" Network disconnected");
+    DBG("Waiting for network...");
+
+    if (!modem.waitForNetwork(600000L, true)) {
+      DBG("❌ Network reconnect failed");
+      delay(10000);
+      return false;
+    }
+  }
+
+  if (modem.isNetworkConnected()) {
+    DBG("✅ Network connected");
+  }
+
+  // ---------- GPRS CHECK ----------
+  if (!modem.isGprsConnected()) {
+    DBG("GPRS disconnected");
+    DBG("Connecting GPRS...");
+
+    if (!modem.gprsConnect(apn, user, pass)) {
+      DBG("❌ GPRS reconnect failed");
+      delay(10000);
+      return false;
+    }
+  }
+
+  bool res = modem.isGprsConnected();
+  DBG(res ? "✅ GPRS connected" : "❌ GPRS not connected");
+
+  return true;
+}
+
+// ================= HTTP GET =================
+void httpGET_API() {
+
+  if (!ensureNetworkAndGPRS()) {
+    DBG("GET aborted");
+    return;
+  }
+
+  DBG("---- HTTP GET ----");
+
+  httpGET.setTimeout(30000);
+  httpGET.get("/api/fetchdata?id=ENE04912");
+
+  int statusCode = httpGET.responseStatusCode();
+  String response = httpGET.responseBody();
+
+  DBG("Status Code:");
+  Serial.println(statusCode);
+  DBG("Response:");
+  Serial.println(response);
+}
+
+// ================= HTTP POST =================
+void httpPOST_API() {
+
+  if (!ensureNetworkAndGPRS()) {
+    DBG("POST aborted");
+    return;
+  }
+
+  DBG("---- HTTP POST ----");
+
+  // ---------- JSON CREATE ----------
+  JsonDocument doc;
+
+ doc["spm"] = String(random(10));
+ doc["lg"] = "30";
+ doc["lt"] = String(random(10 , 20));
+ doc["bv"] = "0";
+ doc["ts_client"] = "2025-10-10 16:39:09";  
+ doc["id"] = "ENE04912";
+
+  String postData;
+  serializeJson(doc, postData);
+
+  DBG("JSON Sent:");
+  Serial.println(postData);
+
+  httpPOST.setTimeout(30000);
+  httpPOST.post("/postdata.php", "application/json", postData);
+
+  int statusCode = httpPOST.responseStatusCode();
+  String response = httpPOST.responseBody();
+
+  DBG("Status Code:");
+  Serial.println(statusCode);
+  DBG("Response:");
+  Serial.println(response);
+}
